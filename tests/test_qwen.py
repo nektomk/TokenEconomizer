@@ -672,13 +672,17 @@ def test_qwen_plugin_packaging(tmp_path):
     text = open(os.path.join(plugin, "commands", "te.md"), encoding="utf-8").read()
     assert text.startswith("---\ndescription: ")
     assert "{{args}}" in text
-    # The cascade: a checkout runs its own bootstrap, an installed extension its scripts/te, and a
-    # plain install the launcher from TOKENECONOMIZER_HOME. Qwen Code substitutes neither
-    # ${CLAUDE_PLUGIN_ROOT} nor ${QWEN_PLUGIN_ROOT} in a command body, so the branch that needs it
-    # must not be the only one.
-    assert "tokeneconomizer/te_bootstrap.py" in text
+    # The cascade: a checkout runs its own plugin/scripts/te_bootstrap.py, an installed extension
+    # its scripts/te, and a plain install the launcher from TOKENECONOMIZER_HOME. Qwen Code
+    # substitutes neither ${CLAUDE_PLUGIN_ROOT} nor ${QWEN_PLUGIN_ROOT} in a command body, so the
+    # branch that needs it must not be the only one. On Windows the same three locations travel as
+    # a cmd.exe if-exist chain against %CD%, %USERPROFILE%\.qwen\extensions\...\te.cmd and
+    # %TOKENECONOMIZER_HOME%\bin\te.cmd -- the sh form cannot run there, so te.md carries both.
+    assert "plugin/scripts/te_bootstrap.py" in text
     assert "${CLAUDE_PLUGIN_ROOT}/scripts/te" in text
     assert "${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te" in text
+    assert "py -3 \"%CD%\\plugin\\scripts\\te_bootstrap.py\" cli" in text
+    assert "%USERPROFILE%\\.qwen\\extensions\\tokeneconomizer\\scripts\\te.cmd" in text
 
     # The proof the bundle exists for: the launcher finds the core through its own lib/, with
     # nothing above it. Loaded from the bundle's path, so __file__ resolves inside the bundle.
