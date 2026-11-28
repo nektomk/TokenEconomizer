@@ -23,7 +23,7 @@
   <a href="https://tokeneconomizer.github.io"><img src="https://img.shields.io/badge/project-page-2f6fb0.svg" alt="Project page"></a>
   <a href="https://x.com/aaron_jli/status/2114797313613053952"><img src="https://img.shields.io/badge/X-post-000000.svg?logo=x&logoColor=white" alt="X post"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab.svg" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache 2.0 license">
+  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license">
 </p>
 
 <p align="center">
@@ -284,10 +284,10 @@ uninstalling, using Copilot with your own model key, and troubleshooting.
 
 | Agent | Supported | Older versions |
 |---|---|---|
-| Claude Code | 2.1.300 to 2.1.310 | not supported |
-| Codex | 0.153.1 to 0.164.0 | not supported |
-| Copilot CLI | 1.0.83 to 1.0.102 | not supported |
-| Pi | 1.2.0 to 1.3.0 | 0.99.x: load the extension by path (below) |
+| Claude Code | 2.1.300 to 2.1.329 | not supported |
+| Codex | 0.153.1 to 0.171.0 | not supported |
+| Copilot CLI | 1.0.83 to 1.0.114 | not supported |
+| Pi | 1.2.0 to 1.5.2 | 0.99.x: load the extension by path (below) |
 | Cursor Agent (experimental) | 3.24.9 and cursor-agent 2026.11.05, macOS and Linux (below) | not tested |
 | Grok Build (experimental) | 1.0.70 | not tested |
 | opencode (experimental) | 1.19.5 and 2.2.0 | not tested |

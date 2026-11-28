@@ -134,6 +134,13 @@ and date it was verified on; §5 says what has not been exercised.
   `<session>/subagents/`, and their calls and tokens are counted with their session.
 * A `claude -p` session's hooks see `CLAUDE_CODE_SESSION_ATTENDED=0` and
   `CLAUDE_CODE_ENTRYPOINT=sdk-cli`; `mode: auto` uses them to tell headless from interactive.
+* **Side calls run with `--safe-mode`** where `claude --help` lists it (verified on 2.1.329,
+  2026-11-19, against a local listener standing in for the API): a `SessionStart` and a
+  `UserPromptSubmit` hook in the person's settings ran in a plain `claude -p` and in neither under
+  `--safe-mode`, whose request also left out the person's `CLAUDE.md` (8.8 kB, 6.5 kB without).
+  The settings file's `env` (`ANTHROPIC_BASE_URL` and a key) still applied, so a provider set
+  there is still the one called. `toolprune measure` and `refresh-catalog` keep the person's
+  setup: they measure the real session.
 
 **Codex 0.153.1 — verified live with `codex exec`** (`gpt-5.6-sol`, direct OpenAI API key, an
 isolated `CODEX_HOME`, `--dangerously-bypass-hook-trust`; 2026-09-30):
@@ -601,8 +608,17 @@ was not.)
   (`reason: cli_close`), and, against the docs, not for `hermes -z`.
 * A subagent fires the whole set, on a session of its own (`created_source: subagent`).
 * A user's interactive row reads `source: local`, `created_source: cli`; a side call's reads
-  `tool`, with no `cwd`. The plugin follows `created_source` `cli` and `oneshot` with a `cwd`, and a
-  row it cannot read not at all, so the filter fails closed.
+  `tool`, with no `cwd`. The plugin follows `created_source` `cli`, `oneshot`, `cron` and the gateway
+  platforms it lists with a directory, and a row it cannot read not at all, so the filter fails
+  closed. The gateway's `os.getcwd()` and `TERMINAL_CWD` are the daemon's, shared by every chat, so
+  neither names a session's repository. A session's directory is its row's `cwd`; a gateway or
+  `cron` row that records none (Hermes writes `cwd` at a cron run's end) takes the `terminal_cwd`
+  of its `gateway_routing` entry, then the directory scoped to the running turn
+  (`agent.runtime_cwd.scoped_session_cwd`, `ctx.session_cwd()`), and with none it is looked at again
+  at its next hook. `/te` handlers are passed the `session_id` and `session_key` they declare, and
+  run in that session's directory. `on_session_reset` is handled as a finalize of the session it
+  leaves. Subagents stay out: the fold
+  prices a session with its subagents.
 * **Side calls.** `--source tokeneconomizer` is refused (`invalid_params`), though the docs say any
   value is stored; `tool` is accepted. `TE_SIDECALL` does not reach the gateway, and worse: with no
   gateway running a side call starts one, which kept `TE_SIDECALL=1` in its environment, and would
@@ -833,14 +849,15 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
 * **opencode (experimental)** — verified on 1.19.5, 2.2.0 and 2.2.5 (CI), not in the 2.x
   terminal UI. On 2.x the loop guard's notices go to the server's stderr because plugins cannot
   toast there; opencode has no deny-list settings file, so tool pruning does not apply (as on
-  Pi), and a TUI quit is only noticed by the next session's start.
+  Pi), and a TUI quit is noticed by the plugin itself: a session quiet for `fold.STALE_S`
+  (600 s; `TE_OPENCODE_QUIET_MS` overrides it) is handed over without waiting for a next start.
 * **Grok Build (experimental)** — micro-skills and the loop guard, on 1.0.70. No tool pruning. The
   start context reaches the model only with the session's first tool call (a session with none
   never gets it), and the ledger counts it as injected from `SessionStart`. A turn interrupted
   with Ctrl+C is closed by the next prompt, not by an event. Side calls leave a session under
   `~/.grok/sessions/`; xAI models are priced on the fallback curve.
-* **Hermes Agent** — experimental: micro-skills and the loop guard, on the classic CLI and one-shot
-  runs, verified with a scripted model and one free real model. Its limits are listed in
+* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, one-shot
+  runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`; verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
 * **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against
   `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux, using its installed hook documentation;

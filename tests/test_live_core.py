@@ -195,10 +195,10 @@ def _rollout(path):
             "type": "Reasoning", "id": "r1"}}},
         {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {
             "input_tokens": 1000, "cached_input_tokens": 600, "cache_write_input_tokens": 100,
-            "output_tokens": 40, "reasoning_output_tokens": 10}}}},
+            "output_tokens": 40, "reasoning_output_tokens": 10, "total_tokens": 1040}}}},
         {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {
             "input_tokens": 3000, "cached_input_tokens": 2000, "cache_write_input_tokens": 200,
-            "output_tokens": 90, "reasoning_output_tokens": 30}}}},
+            "output_tokens": 90, "reasoning_output_tokens": 30, "total_tokens": 3090}}}},
     ]
     with open(path, "w") as fh:
         fh.write("\n".join(json.dumps(r) for r in recs) + "\n")
@@ -215,12 +215,38 @@ def test_codex_rollout_reads_through_the_existing_trace_seam(tmp_path):
     assert traj[1][0] == "apply_patch" and traj[1][1]["path"] == "/work/r/pkg/a.py"
 
 
-def test_codex_usage_is_converted_as_the_harness_converts_it(tmp_path):
+def test_codex_usage_counts_reasoning_once(tmp_path):
     u = trace.codex_session_usage(_rollout(str(tmp_path / "rollout-x.jsonl")))
-    # last cumulative total; fresh input excludes both cache fields; reasoning joins output
+    # last cumulative total; fresh input excludes both cache fields; Codex's output_tokens
+    # already holds its reasoning (total_tokens == input + output), so it is taken as reported
     assert u["input_tokens"] == 3000 - 2000 - 200
     assert u["cache_read_input_tokens"] == 2000 and u["cache_creation_input_tokens"] == 200
-    assert u["output_tokens"] == 90 + 30 and u["model"] == "gpt-6-astra"
+    assert u["output_tokens"] == 90 and u["reasoning_output_tokens"] == 30
+    assert u["model"] == "gpt-6-astra"
+
+
+@pytest.mark.real_sidecalls
+def test_codex_side_call_counts_reasoning_once(monkeypatch, tmp_path):
+    """`codex exec --json` reports reasoning inside `output_tokens`; the side call's cost must
+    price output as reported, not add `reasoning_output_tokens` again."""
+    from tokeneconomizer.plugin import accounting, sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "te"))
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    usage = {"input_tokens": 12023, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
+             "output_tokens": 80, "reasoning_output_tokens": 64}
+
+    def fake_run(cmd, **kw):
+        out = "\n".join(json.dumps(e) for e in (
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "380"}},
+            {"type": "turn.completed", "usage": usage}))
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    text, eff = sidecall.codex_call("how many?", model="gpt-5-mini")
+    once, _ = accounting.effective({
+        "input_tokens": 12023, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+        "output_tokens": 80, "model": "gpt-5-mini"})
+    assert text == "380" and eff == once
 
 
 def test_codex_capability_evidence_includes_the_models_own_exec_calls(tmp_path):
@@ -644,12 +670,34 @@ def test_the_opencode_side_call_denies_tools_and_deletes_its_session(monkeypatch
     assert text == "pong" and eff
     run = next(c for c, _ in seen if "--format" in c)
     assert run[:2] == ["oc", "run"] and "--pure" in run and "--standalone" in run
-    assert run[-3:] == ["--model", "p/m", "is it stuck?"]
+    assert run[-2:] == ["--model", "p/m"]
     kw = next(k for c, k in seen if "--format" in c)
+    assert kw["input"] == "is it stuck?"
     assert kw["env"]["TE_SIDECALL"] == "1"
     perm = json.loads(kw["env"]["OPENCODE_CONFIG_CONTENT"])["permission"]
     assert perm["bash"] == "deny" and perm["edit"] == "deny"
     assert any(c[:3] == ["oc", "session", "delete"] and c[3] == "ses_x" for c, _ in seen)
+
+
+def test_a_long_opencode_prompt_goes_on_stdin_not_the_command_line(monkeypatch):
+    """Windows stops a command line at 32,767 characters, and the proposer's prompt (eight task
+    digests plus the facts) outgrows it: the call died with WinError 206 before a session
+    existed. `opencode run` reads the message from stdin when it is given none, so the prompt
+    must go there, never on argv."""
+    from tokeneconomizer.plugin import sidecall
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["kw"] = cmd, kw
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    sidecall._OC_FLAGS.clear()
+    prompt = "task digest " * 4_000        # 48,000 characters: past the limit
+    sidecall.opencode_call(prompt, model="", cli="oc")
+    assert prompt not in seen["cmd"]
+    assert max(len(part) for part in seen["cmd"]) < 200
+    assert seen["kw"]["input"] == prompt
 
 
 def test_the_opencode_side_call_adds_only_the_flags_its_cli_lists(monkeypatch):
@@ -760,6 +808,46 @@ def test_an_edit_run_through_a_wrapper_with_options_still_counts():
     g.fold("Bash", {"command": revert}, "", 0)
     assert g.edits == 3
     assert g.whole.edit_counts == {"mod.py": 3}
+
+
+# ---- rtk's Codex mode puts `rtk` in front of every command the agent types ------------------
+@pytest.mark.parametrize("cmd", ["rtk pytest -q", "rtk proxy python -m pytest tests",
+                                 "rtk npm test", "rtk cargo test", "rtk go test ./...",
+                                 "rtk K=2 pytest", "FOO=1 rtk pytest -q",
+                                 "rtk proxy uv run pytest", "cd web && rtk npx vitest run"])
+def test_a_runner_behind_rtks_prefix_counts_as_a_verification(cmd):
+    """`rtk pytest` is a pytest run (trace.strip_rtk_prefix). The loop guard did not pass over
+    the prefix, so the run was no verification and a failing one after the last edit left the
+    turn green."""
+    assert turn.status_of_tests(cmd) == "own"
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Edit", {"file_path": "/r/a.py", "old_string": "x", "new_string": "y"}, "ok")
+    g.fold("Bash", {"command": cmd}, "FAILED (failures=1)", 1)
+    assert g.verifications == 1 and not g.resolved_proxy()
+
+
+@pytest.mark.parametrize("cmd,status", [("rtk", None), ("rtk proxy", None),
+                                        ("rtk pytest --collect-only", None),
+                                        ("rtk proxy echo pytest", None),
+                                        ("rtk pytest -q | tail -3", "hidden"),
+                                        ("rtkpytest -q", None)])
+def test_rtks_prefix_leaves_what_it_runs_to_decide(cmd, status):
+    assert turn.status_of_tests(cmd) == status
+
+
+def test_rtks_prefix_keeps_a_read_quiet_and_an_edit_an_edit():
+    """`rtk git status` only reads, as `git status` does, so a run after it keeps its own exit
+    status; `rtk proxy sed -i` edits and `rtk git checkout --` puts a file back."""
+    assert turn.exit_status_covers("rtk git status; rtk pytest -q")
+    assert not turn.exit_status_covers("rtk proxy python repro.py | tail -20")
+    assert guard.shell_edit_targets("rtk proxy sed -i 's/a/b/' pkg/mod.py") == ["mod.py"]
+    assert guard.shell_edit_targets("rtk git diff -- pkg/mod.py") == []
+    revert = "rtk git checkout -- pkg/mod.py"
+    assert shell_edits.shell_revert_targets(revert) == ["mod.py"]
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "rtk proxy sed -i 's/a/b/' pkg/mod.py"}, "", 0)
+    g.fold("Bash", {"command": revert}, "", 0)
+    assert g.edits == 2 and g.whole.edit_counts == {"mod.py": 2}
 
 
 def test_an_edit_after_a_here_string_is_counted():
@@ -1145,6 +1233,32 @@ def test_a_claude_side_call_attaches_none_of_the_persons_mcp_servers(monkeypatch
     assert "--strict-mcp-config" not in seen["cmd"] and "--mcp-config" not in seen["cmd"]
 
 
+@pytest.mark.real_sidecalls
+def test_a_claude_side_call_starts_without_the_persons_customizations(monkeypatch):
+    """A side call loads none of the person's CLAUDE.md, plugins or hooks where the CLI has
+    `--safe-mode` (#162); the catalog probes, which measure the real session, keep them, and a
+    Claude Code without the flag is not given it."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    helps = {"new": "  --no-session-persistence\n  --safe-mode   Start with all customizations "
+                    "(CLAUDE.md, skills, installed plugins, hooks, ...) disabled", "old": "  -p"}
+    seen = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:] == ["--help"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=helps[cmd[0]], stderr="")
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"result": "OK"}), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    monkeypatch.setattr(sidecall, "_HELP", {})
+    assert sidecall.claude_call("Reply with exactly: OK", cli="new")[0] == "OK"
+    assert "--safe-mode" in seen[-1]
+    assert "--safe-mode" not in sidecall.claude_flags("new")             # the probes' flags
+    sidecall.claude_call("Reply with exactly: OK", cli="old")
+    assert "--safe-mode" not in seen[-1]
+
+
 def test_claude_cli_falls_back_to_the_native_install_when_not_on_path(monkeypatch, tmp_path):
     import os
     from tokeneconomizer.plugin import sidecall
@@ -1248,7 +1362,12 @@ def test_every_side_call_starts_its_cli_through_program(tmp_path, monkeypatch):
         seen.clear()
         call(prompt)
         assert seen and all(c[:2] == ["/n/node", f"/n/{cli}.js"] for c in seen), seen
-        assert any(prompt in c for c in seen)
+        if cli == "opencode":
+            # opencode is handed the prompt on stdin: Windows stops a command line at 32,767
+            # characters and the proposer's prompt outgrows it (see the long-prompt test).
+            assert prompt not in seen[0], seen[0]
+        else:
+            assert any(prompt in c for c in seen)
 
 
 # `pi --print --mode json` on Pi 1.2.0 through OpenRouter, trimmed: the header, the system and
@@ -1488,6 +1607,33 @@ def test_a_runner_behind_env_or_nice_options_counts_as_a_verification(cmd):
                                         ("nice -n 10 make", None), ("env pytest", "own"),
                                         ("nice pytest -q", "own")])
 def test_env_and_nice_leave_what_they_run_to_decide(cmd, status):
+    assert turn.status_of_tests(cmd) == status
+
+
+@pytest.mark.parametrize("cmd", ["sudo pytest -q", "sudo -u bob python -m pytest tests",
+                                 "sudo -E npm test", "sudo -Eu bob go test ./...",
+                                 "sudo --user=bob cargo test", "sudo env -u CI pytest",
+                                 "time -p pytest", "time -o /tmp/t.txt npm test", "exec pytest",
+                                 "exec -a runner pytest", "command -p pytest",
+                                 "nice --adjustment 5 pytest",
+                                 "sudo --preserve-env=CI pytest", "sudo --preserve-env pytest",
+                                 "exec -- pytest", "command -- pytest", "command -p -- pytest",
+                                 "time -o - pytest"])
+def test_a_runner_behind_sudo_time_or_exec_counts_as_a_verification(cmd):
+    """`sudo`, `time -p` and `exec` run the command after them, as `env` and `nice` do. They
+    were not passed over, so the run was no verification and a failing one after the last edit
+    left the turn green."""
+    assert turn.status_of_tests(cmd) == "own"
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Edit", {"file_path": "/r/a.py", "old_string": "x", "new_string": "y"}, "ok")
+    g.fold("Bash", {"command": cmd}, "FAILED (failures=1)", 1)
+    assert g.verifications == 1 and not g.resolved_proxy()
+
+
+@pytest.mark.parametrize("cmd,status", [("command -v pytest", None), ("sudo make", None),
+                                        ("sudo -u bob pytest --collect-only", None),
+                                        ("time -p echo pytest", None), ("sudo -l", None)])
+def test_sudo_time_and_command_leave_what_they_run_to_decide(cmd, status):
     assert turn.status_of_tests(cmd) == status
 
 
