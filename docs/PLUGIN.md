@@ -44,6 +44,11 @@ re-tuned. Three things it adds:
   the hook. The hook starts the job and returns; a later PostToolUse picks up the verdict, with
   the redirect already written. Each job's spend is charged to the ledger when it is spent.
 
+**Missing Copilot logs.** A recently ended Copilot session whose `events.jsonl` is missing
+stays pending. The next session start in the same repository or
+`te --host copilot fold --session <id>` can retry it. If the log is still missing on an attempt
+at least ten minutes after the session ended, the fold records it as unreadable.
+
 **Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, so the
 sessions a repository ran before the plugin was installed can be folded too: `te history
 import`, which the first session start in a repository runs by itself when `history_import` is
@@ -166,6 +171,11 @@ isolated `CODEX_HOME`, `--dangerously-bypass-hook-trust`; 2026-09-30):
   variables, which is why the host is detected from the payload (`turn_id`), never the env.
 * `CODEX_HOME` under `/tmp` makes Codex refuse to install its helper binaries, and its sandbox then
   fails every command (`codex-linux-sandbox: No such file`); keep it out of temporary dirs.
+* Codex on Windows runs commands in PowerShell, which hands the extensionless `bin/te` (a shell
+  script) to its file association, an editor, instead of running it (reported in #324; Codex on
+  Windows is otherwise untested, §5). Each skill therefore has a PowerShell block beside its `sh`
+  one, as the Copilot slash commands do: it runs the Python and bootstrap the hooks record in
+  `bin/te.json`, with `cli --host codex`.
 * Codex also turns a plugin's `commands/` folder into skills of its own (`source-command-status`,
   …), which listed every command twice in its skill picker beside `codex-skills/`. The slash
   commands therefore live in `slash-commands/`, which the Claude Code and Copilot manifests name
@@ -813,7 +823,10 @@ The deny-list writer adds and removes only deny rules it recorded adding, never 
 adds a `settings.local.json` it creates to `.git/info/exclude`. A repository decides what its
 `.claude`, `.codex` and `.github` paths are, so the writer refuses one that is, or goes through,
 a symlink leading out of the repository, and refuses to edit a settings file that does not
-parse rather than write over it.
+parse rather than write over it. Its temporary file is created anew, never written through what
+sat at that name, and (except on Windows) the settings file is read without following a symlink.
+The detached `te` a hook starts runs in the repository but imports only the plugin's own code,
+never a module the repository carries, whatever `PYTHONPATH` it inherits.
 
 A learned fact is text injected into your agent's context, derived from your sessions' command
 output — which a repository controls. The free layer only fills fixed templates with observed

@@ -129,9 +129,10 @@ Name the skill rather than asking in plain words: a question such as *"what has 
 learned here?"* may be answered from the plugin's files without running its command. Commands
 that change something (`config set` or `unset`, `toolprune apply` or `restore`, `repos migrate`
 or `merge`) write to `~/.tokeneconomizer`, which Codex's sandbox keeps read-only, so Codex asks
-first: choose **Yes, proceed**. From a terminal, inside the repository:
-`~/.tokeneconomizer/bin/te --host codex <command>` (the launcher appears after the first
-session).
+first: choose **Yes, proceed**. In a Bash terminal inside the repository, run
+`~/.tokeneconomizer/bin/te --host codex <command>` after the first session. In Windows
+PowerShell, follow the [native PowerShell example](codex-skills/status/SKILL.md#windows-powershell)
+to run the Python interpreter and bootstrap named in `bin/te.json`.
 
 **4. Work normally.** See [What to expect](#what-to-expect). On Codex the deny list can turn off
 the sub-agent (`collaboration`), `goals` and image (`image_media`) packages, each only after it
@@ -811,7 +812,10 @@ repository is not used by Codex there), while settings are shared by every agent
   stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
   each mode: [When a turn gets stuck](../README.md#when-a-turn-gets-stuck).
 - **Cost.** `status` shows each session's tokens, priced after it ends, and the plugin's own
-  overhead: the loop guard's judge, and micro-skills' proposer when it is on.
+  overhead: the loop guard's judge, and micro-skills' proposer when it is on. A session whose
+  model is in no price table (xAI's on Grok; on Antigravity, whose log names no model, every
+  session) is priced on a labelled fallback curve; `status` counts those sessions on a `pricing`
+  line.
 
 ## Commands
 
@@ -1100,13 +1104,14 @@ would send the agent's CLI, on stdin, with greedy decoding; the judge's call als
 schema for its verdict (`fm respond --schema`), which constrains what the model can return. Its
 window is 4,096 tokens, enough for the judge's and the redirect writer's prompts.
 
-The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with its model not ready,
-the call goes to the agent's CLI as before; a call `fm` cannot answer (a prompt over its window, no
-reply) leaves a line in `errors.log` and goes there too, so turning this on never leaves the guard
-without its judge. While that CLI is paused (signed out), the on-device judge still answers. On any
-system but macOS the setting does nothing. A stuck verdict from the on-device judge counts only at
-`local_judge_confidence` (0.9) or above: its confidences come in a few coarse steps, most of them
-above the guard's own `judge_confidence` (0.7).
+The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with its model not ready
+(`fm models` does not list `system` with a `✓`; Private Cloud Compute's line does not matter), the
+call goes to the agent's CLI as before, and a line in `errors.log` says why; a call `fm` cannot
+answer (a prompt over its window, no reply) leaves a line there and goes to the agent's CLI too, so
+turning this on never leaves the guard without its judge. While that CLI is paused (signed out),
+the on-device judge still answers. On any system but macOS the setting does nothing. A stuck
+verdict from the on-device judge counts only at `local_judge_confidence` (0.9) or above: its
+confidences come in a few coarse steps, most of them above the guard's own `judge_confidence` (0.7).
 
 ```text
 ~/.tokeneconomizer/bin/te config set local_model=fm
